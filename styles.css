@@ -112,6 +112,24 @@ body {
     width: 272px;
 }
 
+.additional-images {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin-top: 20px;
+}
+
+.google-logo {
+    width: 272px;
+    height: auto;
+}
+
+.other-image {
+    width: 100%;
+    max-width: 400px;
+    height: auto;
+}
+
 /* Search Container */
 .search-container {
     display: flex;
