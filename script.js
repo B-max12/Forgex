@@ -28,17 +28,15 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     // Handle search form submission
-    const searchForm = document.querySelector('.search-container');
+    const searchForm = document.querySelector('.search-form');
     if (searchForm && searchInput) {
-        searchInput.addEventListener('keydown', function(e) {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                const query = searchInput.value.trim();
-                if (query) {
-                    // In a real implementation, this would redirect to Google search
-                    console.log('Search query:', query);
-                    alert('Searching for: ' + query);
-                }
+        searchForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            const query = searchInput.value.trim();
+            if (query) {
+                // In a real implementation, this would redirect to Google search
+                console.log('Search query:', query);
+                alert('Searching for: ' + query);
             }
         });
     }
