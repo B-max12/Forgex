@@ -57,7 +57,10 @@ def create_tools() -> list[Tool]:
             description=(
                 "Run a command in the project workspace. Prefer an argv array "
                 "(['python', '-m', 'pytest']). Strings are parsed with shlex — NO shell "
-                "features (no pipes, &&, or redirects). The child environment is sanitized."
+                "features (no pipes, &&, or redirects). The child environment is sanitized. "
+                "DO NOT run interactive commands or long-running blocking server processes "
+                "(e.g. 'npm start', 'npm run start', 'node server.js', 'python -m http.server', 'vite'). "
+                "Commands must exit cleanly."
             ),
             parameters={
                 "type": "object",

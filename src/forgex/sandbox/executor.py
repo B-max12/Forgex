@@ -15,12 +15,15 @@ import logging
 import os
 import shlex
 import shutil
+import signal
+import sys
 import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from forgex.config.schema import ForgexConfig
 from forgex.sandbox.policies import (
@@ -151,15 +154,31 @@ class RestrictedLocalExecutor(PolicyGatedExecutor):
         if env:
             child_env.update(env)
 
+        def _terminate_proc_tree(p: asyncio.subprocess.Process) -> None:
+            if sys.platform != "win32" and p.pid:
+                try:
+                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                    return
+                except (ProcessLookupError, OSError):
+                    pass
+            try:
+                p.kill()
+            except ProcessLookupError:
+                pass
+
         start = time.perf_counter()
         timed_out = False
         try:
+            extra_kwargs: dict[str, Any] = {}
+            if sys.platform != "win32":
+                extra_kwargs["start_new_session"] = True
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=str(workdir),
                 env=child_env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                **extra_kwargs,
             )
         except FileNotFoundError:
             duration = (time.perf_counter() - start) * 1000
@@ -182,15 +201,16 @@ class RestrictedLocalExecutor(PolicyGatedExecutor):
             stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except TimeoutError:
             timed_out = True
+            _terminate_proc_tree(proc)
             try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            stdout_b, stderr_b = await proc.communicate()
+                stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=3.0)
+            except (TimeoutError, Exception):
+                stdout_b, stderr_b = b"", b"command timed out and process tree was terminated"
         except asyncio.CancelledError:
+            _terminate_proc_tree(proc)
             try:
-                proc.kill()
-            except ProcessLookupError:
+                await asyncio.wait_for(proc.communicate(), timeout=2.0)
+            except Exception:
                 pass
             raise
 
