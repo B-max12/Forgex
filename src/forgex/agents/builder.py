@@ -104,15 +104,26 @@ class BuilderAgent(BaseAgent):
 
         existing = self._prefetch_existing(task)
         research_text = format_notes(research or [])
+        memory_block = ""
+        try:
+            from forgex.context.repo_memory import RepoMemory
+
+            if self._tools.context.config.memory.enabled:
+                mem_text = RepoMemory(self._tools.context.workspace).load_context(budget=3_000)
+                if mem_text:
+                    memory_block = f"<project_memory>\n{mem_text}\n</project_memory>\n\n"
+        except Exception:
+            logger.debug("project memory unavailable", exc_info=True)
 
         instruction = (
             f"<task>\nID: {task.id}\nDescription: {task.description}\n"
             f"Files: {', '.join(task.files) or 'none specified'}\n"
             f"Acceptance Criteria: {', '.join(task.acceptance_criteria) or 'none'}\n</task>\n\n"
             f"<plan>\nGoal: {plan.goal if plan else ''}\nArchitecture: {plan.architecture if plan else ''}\n</plan>\n\n"
+            f"{memory_block}"
             f"<research>\n{research_text}\n</research>\n\n"
             f"<existing_files>\n{existing or '(none found)'}\n</existing_files>\n\n"
-            "Implement this task using the tools. Inspect files first, make minimal targeted edits, and validate your work before reporting done."
+            "Implement this task using the tools. Inspect files first, prefer surgical edit_file patches for existing files, and validate your work before reporting done."
         )
 
         loop_res = await self._tool_loop(instruction, self._tools, BuilderResult)

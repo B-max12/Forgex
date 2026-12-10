@@ -62,11 +62,21 @@ class ArchitectAgent(BaseAgent):
         try:
             from forgex.context.manager import ContextManager
 
-            symbols = ContextManager(self._tools.context.workspace).symbol_map()
-            if symbols:
-                brief += "\n\nSymbols:\n" + symbols
+            mgr = ContextManager(self._tools.context.workspace)
+            rmap = mgr.repo_map(budget=6_000) or mgr.symbol_map()
+            if rmap:
+                brief += "\n\nRanked Architecture Repo Map:\n" + rmap
         except Exception:
-            logger.warning("symbol map unavailable", exc_info=True)
+            logger.warning("repo map unavailable", exc_info=True)
+        try:
+            from forgex.context.repo_memory import RepoMemory
+
+            if self._tools.context.config.memory.enabled:
+                mem_ctx = RepoMemory(self._tools.context.workspace).load_context(budget=3_000)
+                if mem_ctx:
+                    brief += "\n\nProject Memory & Conventions:\n" + mem_ctx
+        except Exception:
+            logger.warning("project memory unavailable", exc_info=True)
         if len(brief) > 16_000:
             brief = brief[:16_000] + "\n... [context truncated to stay within token budget]"
         return brief

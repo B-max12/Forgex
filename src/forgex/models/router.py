@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from forgex.models.capabilities import ModelCapabilities
 from forgex.models.factory import build_provider
 from forgex.models.registry import ModelRegistry
 from forgex.schemas.error import (
+    AuthenticationError,
     ConfigError,
     ContextLengthExceededError,
     ProviderError,
@@ -38,6 +40,31 @@ from forgex.schemas.result import ModelUsageRecord
 from forgex.storage.repositories import ModelUsageRepository
 
 logger = logging.getLogger("forgex.models.router")
+
+_ENDPOINT_ERROR_MARKERS = (
+    "(404)",
+    "(413)",
+    "request too large",
+    "timeout calling",
+    "not a chat model",
+    "model_not_found",
+    "does not exist",
+    "decommissioned",
+    "not found for account",
+    "(502)",
+    "(503)",
+    "(504)",
+)
+
+
+def _is_hard_endpoint_error(exc: Exception) -> bool:
+    """Detect broken model bindings, expired keys, or hard upstream 502/503/504 errors."""
+    if isinstance(exc, AuthenticationError):
+        return True
+    if isinstance(exc, ProviderError):
+        lowered = str(exc).lower()
+        return any(marker in lowered for marker in _ENDPOINT_ERROR_MARKERS)
+    return False
 
 
 @dataclass
@@ -197,13 +224,81 @@ class ModelRouter:
         except Exception:
             logger.warning("Failed to record model usage", exc_info=True)
 
-    def _fallback_candidates(self, *, skip_provider: str) -> list[ModelBinding]:
+    def _has_credentials(self, cfg: ProviderConfig) -> bool:
+        if not cfg.api_key_env:
+            return True
+        return bool(os.environ.get(cfg.api_key_env))
+
+    def candidate_pool(
+        self,
+        role: str = "expert_coder",
+        *,
+        max_count: int = 4,
+        require_credentials: bool = False,
+    ) -> list[tuple[str, str]]:
+        """Return up to max_count distinct healthy (provider, model) pairs for
+        parallel DAG load-balancing or Best-of-N Arena tournaments."""
+        pool: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def _add(prov_name: str, model_name: str | None) -> None:
+            if len(pool) >= max_count or not prov_name or not model_name:
+                return
+            if self._is_rate_limited(prov_name):
+                return
+            cfg = self._config.providers.get(prov_name)
+            if cfg is None:
+                return
+            if require_credentials and not self._has_credentials(cfg):
+                return
+            pair = (prov_name, model_name)
+            if pair not in seen:
+                seen.add(pair)
+                pool.append(pair)
+
+        # 1. Primary role binding
+        try:
+            primary = self._resolve_binding(role)
+            _add(primary.provider_name, primary.model)
+        except ConfigError:
+            pass
+
+        # 2. Explicit ensemble bindings
+        for eb in self._config.ensemble.bindings:
+            p_cfg = self._config.providers.get(eb.provider)
+            _add(eb.provider, eb.model or (p_cfg.default_model if p_cfg else None))
+
+        # 3. Distinct bindings configured for other agent roles
+        for other_role in ("builder", "expert_coder", "architect", "supervisor"):
+            rb = getattr(self._config.models, other_role, None)
+            if rb is not None:
+                p_cfg = self._config.providers.get(rb.provider)
+                _add(rb.provider, rb.model or (p_cfg.default_model if p_cfg else None))
+
+        # 4. Configured fallback providers & other configured providers with default_model
+        fb_order = list(self._config.fallback.providers) + [
+            k for k in self._config.providers if k not in self._config.fallback.providers
+        ]
+        for prov_name in fb_order:
+            p_cfg = self._config.providers.get(prov_name)
+            if p_cfg and p_cfg.default_model:
+                _add(prov_name, p_cfg.default_model)
+
+        return pool
+
+    def _fallback_candidates(
+        self,
+        *,
+        skip_provider: str,
+        prefer_tools: bool = False,
+    ) -> list[ModelBinding]:
         """Return a list of fallback bindings, skipping the given provider
         and any providers that are currently rate-limited / in cooldown."""
         candidates: list[ModelBinding] = []
+        explicit = bool(self._config.fallback.providers)
         provider_names = (
             self._config.fallback.providers
-            if self._config.fallback.providers
+            if explicit
             else list(self._config.providers.keys())
         )
         for fb_name in provider_names:
@@ -215,15 +310,25 @@ class ModelRouter:
             fb_cfg = self._config.providers.get(fb_name)
             if not fb_cfg or not fb_cfg.default_model:
                 continue
+            if not explicit and not self._has_credentials(fb_cfg):
+                logger.debug("Skipping auto-discovered fallback %s — missing credentials", fb_name)
+                continue
+            try:
+                prov = self._provider(fb_name)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Skipping fallback %s — failed to initialize provider: %s", fb_name, exc)
+                continue
             candidates.append(
                 ModelBinding(
                     agent="fallback",
                     provider_name=fb_name,
                     model=fb_cfg.default_model,
-                    provider=self._provider(fb_name),
+                    provider=prov,
                     capabilities=self._registry.lookup(fb_cfg.default_model),
                 )
             )
+        if prefer_tools and len(candidates) > 1:
+            candidates.sort(key=lambda b: (not b.capabilities.supports_tools,))
         return candidates
 
     async def _try_fallback_chain(
@@ -243,7 +348,10 @@ class ModelRouter:
     ) -> ModelResponse | None:
         """Try each fallback provider in order. Returns the first successful
         response, or None if all fallbacks fail."""
-        candidates = self._fallback_candidates(skip_provider=skip_provider)
+        candidates = self._fallback_candidates(
+            skip_provider=skip_provider,
+            prefer_tools=bool(tools),
+        )
         if not candidates:
             return None
 
@@ -422,8 +530,14 @@ class ModelRouter:
                 attempts=getattr(primary_exc, "attempts", 1),
             )
 
-            # General fallback chain (§30)
-            if self._config.fallback.enabled and self._config.fallback.providers:
+            hard_endpoint_err = _is_hard_endpoint_error(primary_exc)
+            should_fallback = (
+                (self._config.fallback.enabled and bool(self._config.fallback.providers))
+                or (hard_endpoint_err and self._config.fallback.on_endpoint_error)
+            )
+            if should_fallback:
+                if hard_endpoint_err:
+                    self._mark_rate_limited(primary.provider_name)
                 fb_resp = await self._try_fallback_chain(
                     agent,
                     messages=messages,
@@ -435,7 +549,11 @@ class ModelRouter:
                     max_tokens=max_tokens,
                     run_id=run_id,
                     skip_provider=primary.provider_name,
-                    reason=f"error ({type(primary_exc).__name__})",
+                    reason=(
+                        f"endpoint error ({type(primary_exc).__name__})"
+                        if hard_endpoint_err
+                        else f"error ({type(primary_exc).__name__})"
+                    ),
                 )
                 if fb_resp is not None:
                     return fb_resp

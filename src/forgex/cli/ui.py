@@ -49,6 +49,12 @@ class UI:
         else:
             self.console = Console(theme=_THEME)
 
+    def _flush(self) -> None:
+        try:
+            self.console.file.flush()
+        except Exception:
+            pass
+
     def ok(self, message: str) -> None:
         if self.mode is Output.QUIET or self.mode is Output.JSON:
             return
@@ -56,6 +62,7 @@ class UI:
             self.console.print(f"[green]✓[/green] {message}")
         else:
             self.console.print(f"OK: {message}")
+        self._flush()
 
     def warn(self, message: str) -> None:
         if self.mode is Output.QUIET or self.mode is Output.JSON:
@@ -64,6 +71,7 @@ class UI:
             self.console.print(f"[yellow]![/yellow] {message}")
         else:
             self.console.print(f"WARN: {message}")
+        self._flush()
 
     def error(self, message: str) -> None:
         if self.mode is Output.JSON:
@@ -72,11 +80,13 @@ class UI:
             self.console.print(f"[red]✗[/red] {message}")
         else:
             self.console.print(f"ERROR: {message}")
+        self._flush()
 
     def text(self, message: str) -> None:
         if self.mode is Output.QUIET or self.mode is Output.JSON:
             return
         self.console.print(message)
+        self._flush()
 
     def data(self, payload: dict[str, Any]) -> None:
         if self.mode is Output.JSON:

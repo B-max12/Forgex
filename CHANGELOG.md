@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-12-11
+
+### Added
+- **Surgical `edit_file` Patching & Pre-Commit Syntax Gate**: 3-stage fuzzy search/replace (`exact` → `whitespace_normalized` → `indentation_adjusted`), multi-hunk batches, line-range `read_file`, symbol-level `read_symbol`, and in-memory Python/JSON/TOML syntax validation before writing to disk.
+- **Parallel DAG Execution in Isolated Git Worktrees**: Disjoint ready tasks execute concurrently across isolated `.forgex/worktrees/` sandboxes with automatic multi-provider load balancing and atomic sequential patch merging.
+- **Managed Background Dev-Server Probe (`preview_server`) & Daemon Guard**: `run_command` blocks long-running dev servers (`npm start`, `vite`, `uvicorn`, `http.server`) from ever hanging; `preview_server` launches servers in isolated process groups, audits HTTP status, DOM landmarks, and local CSS/JS/image assets for 404s, and deterministically kills the entire process tree.
+- **Tournament Mode (`forgex fix --arena`)**: Races 2–4 distinct model bindings concurrently in isolated git worktrees against the real verification suite (tests, build, lint), scoring objectively and applying the highest-scoring minimal patch.
+- **Adaptive Self-Healing Router & Rolling Context Compaction**: Automatic cooldown & failover on hard endpoint errors (HTTP 404/401/502/503/504), automatic multi-provider fallback population in `forgex config setup`, multi-account unique env vars, and automatic transcript compaction at 65% budget + emergency compaction on `ContextLengthExceededError`.
+- **Polyglot Code Graph, PageRank Repo Map & Native MCP Client**: Expanded symbol/import indexing to Python, JS/TS (with exact line numbers), Rust, Go, Java, and C/C++; iterative PageRank `repo_map()`; native JSON-RPC 2.0 MCP client (`stdio` + `http` transports) bridging external MCP servers (`[mcp.servers.<name>]`) directly into FORGEX's `ToolRegistry`.
+- **Smart Branch Isolation & Self-Learning Repository Memory**: `forgex branch start/status/accept/discard`, top-level `forgex accept` / `forgex discard`, workspace mismatch guard, `AGENTS.md`/`CLAUDE.md`/`.forgex/memory.md` injection, `read_project_memory`/`remember_project_fact` tools, `forgex memory show/add`, and automatic post-repair lesson distillation.
+
 ## [0.2.0] - 2026-10-26
 
 ### Added

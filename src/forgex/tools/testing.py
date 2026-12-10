@@ -21,6 +21,12 @@ def detect_test_command(root: Path) -> list[str] | None:
             return ["python", "-m", "pytest", "-q"]
         if "unittest" in frameworks:
             return ["python", "-m", "unittest", "discover", "-s", "."]
+        if root.is_dir() and (
+            any(root.glob("test_*.py"))
+            or any(root.glob("*_test.py"))
+            or ((root / "tests").is_dir() and any((root / "tests").glob("test_*.py")))
+        ):
+            return ["python", "-m", "pytest", "-q"]
         return None
 
     if "JavaScript" in langs or "TypeScript" in langs:

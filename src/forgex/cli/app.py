@@ -13,6 +13,9 @@ from rich.console import Console
 
 from forgex import __version__
 from forgex.cli.commands import (
+    branch as branch_cmd,
+)
+from forgex.cli.commands import (
     build as build_cmd,
 )
 from forgex.cli.commands import (
@@ -41,6 +44,9 @@ from forgex.cli.commands import (
 )
 from forgex.cli.commands import (
     logs as logs_cmd,
+)
+from forgex.cli.commands import (
+    memory as memory_cmd,
 )
 from forgex.cli.commands import (
     models as models_cmd,
@@ -170,6 +176,10 @@ app.command(name="plan", help="Run the Architect: analysis, research, implementa
 app.add_typer(task_cmd.app, name="task", help="Inspect and execute plan tasks.")
 app.command(name="checkpoint", help="Create a Git checkpoint of the current state.")(checkpoint_cmd.checkpoint_command)
 app.command(name="rollback", help="Roll back to a checkpoint (reversible).")(rollback_cmd.rollback_command)
+app.add_typer(branch_cmd.app, name="branch", help="Manage isolated FORGEX feature branches.")
+app.command(name="accept", help="Accept & merge active isolated FORGEX branch into base branch.")(branch_cmd.accept_command)
+app.command(name="discard", help="Discard active isolated FORGEX branch and restore base branch.")(branch_cmd.discard_command)
+app.add_typer(memory_cmd.app, name="memory", help="Inspect and update repository memory (.forgex/memory.md).")
 app.command(name="diff", help="Show the current Git diff.")(diff_cmd.diff_command)
 app.command(name="review", help="Expert review of recent changes.")(review_cmd.review_command)
 app.command(name="verify", help="Run tests/build/lint — deterministic, no LLM.")(verify_cmd.verify_command)
@@ -193,6 +203,10 @@ REGISTERED_COMMANDS = {
     "task",
     "checkpoint",
     "rollback",
+    "branch",
+    "accept",
+    "discard",
+    "memory",
     "diff",
     "review",
     "verify",

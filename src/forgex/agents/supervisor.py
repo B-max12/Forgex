@@ -127,9 +127,11 @@ def apply_quality_gates(
             errors.append("tests failed: command denied")
         status = "needs_review"
 
-    # 3. Model verdict preservation
-    if judgment.status in ("fail", "needs_review"):
-        status = judgment.status
+    # 3. Model verdict preservation (never let needs_review downgrade a hard deterministic fail)
+    if judgment.status == "fail":
+        status = "fail"
+    elif judgment.status == "needs_review" and status == "pass":
+        status = "needs_review"
 
     return SupervisorReport(
         status=status,

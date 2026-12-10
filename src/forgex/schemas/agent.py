@@ -5,9 +5,20 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from forgex.schemas.plan import ArchitectResult as ArchitectResult
+
+
+def _coerce_agent_status(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    low = value.strip().lower()
+    if low in ("completed", "complete", "done", "success", "succeeded", "ok", "pass", "passed"):
+        return "completed"
+    if low in ("failed", "fail", "error", "in_progress", "incomplete", "partial", "blocked"):
+        return "failed"
+    return value
 
 
 class AgentRole(str, Enum):
@@ -35,6 +46,11 @@ class BuilderResult(BaseModel):
     changed_files: list[str] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
 
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_status(cls, v: Any) -> Any:
+        return _coerce_agent_status(v)
+
 
 class ExpertCoderResult(BaseModel):
     """The Expert Coder's structured review report (spec section 10).
@@ -51,6 +67,11 @@ class ExpertCoderResult(BaseModel):
     improvements: list[str] = Field(default_factory=list)
     issues_found: list[str] = Field(default_factory=list)
     unfixed_issues: list[str] = Field(default_factory=list)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_status(cls, v: Any) -> Any:
+        return _coerce_agent_status(v)
 
 
 class ReviewFinding(BaseModel):

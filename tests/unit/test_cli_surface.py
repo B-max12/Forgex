@@ -7,6 +7,7 @@ runner = CliRunner()
 
 ALL_COMMANDS = ["init", "plan", "build", "task", "review", "verify", "supervise",
                 "fix", "run", "status", "logs", "diff", "checkpoint", "rollback",
+                "branch", "accept", "discard", "memory",
                 "models", "context", "tools", "config", "doctor", "repl"]
 
 

@@ -13,6 +13,8 @@ from forgex.sandbox.permissions import Permission
 from forgex.tools import dependencies as _dependencies
 from forgex.tools import filesystem as _filesystem
 from forgex.tools import git as _git
+from forgex.tools import memory as _memory
+from forgex.tools import preview as _preview
 from forgex.tools import project as _project
 from forgex.tools import search as _search
 from forgex.tools import terminal as _terminal
@@ -43,7 +45,17 @@ __all__ = [
 
 def build_tool_registry() -> ToolRegistry:
     registry = ToolRegistry()
-    for module in (_filesystem, _search, _terminal, _git, _testing, _dependencies, _project):
+    for module in (
+        _filesystem,
+        _search,
+        _terminal,
+        _preview,
+        _git,
+        _testing,
+        _dependencies,
+        _project,
+        _memory,
+    ):
         for tool in module.create_tools():
             registry.register(tool)
     return registry

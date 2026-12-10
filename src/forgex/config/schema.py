@@ -21,6 +21,20 @@ class WorkflowConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_iterations: int = Field(default=5, ge=1, le=20)
+    parallel_tasks: bool = Field(
+        default=True,
+        description="Execute independent DAG tasks concurrently in isolated git worktrees when disjoint.",
+    )
+    max_parallel_tasks: int = Field(default=3, ge=1, le=8)
+    branch_isolation: bool = Field(
+        default=False,
+        description="Automatically create an isolated forgex/<slug> branch for autonomous builds.",
+    )
+    arena_repair: bool = Field(
+        default=False,
+        description="Use multi-model Best-of-N Arena tournament mode during repair iterations.",
+    )
+    arena_candidates: int = Field(default=2, ge=1, le=4)
 
 
 class PermissionsConfig(BaseModel):
@@ -69,11 +83,16 @@ class FallbackConfig(BaseModel):
         description="Automatically switch to fallback providers when the primary is rate-limited (429). "
         "Works even when 'enabled' is False — set to False to disable all automatic switching.",
     )
+    on_endpoint_error: bool = Field(
+        default=True,
+        description="Automatically switch to configured fallback providers on hard endpoint errors "
+        "(HTTP 404 model not found / not a chat model, 401/403 auth, 502/503/504 upstream outage).",
+    )
     cooldown_seconds: int = Field(
         default=60,
         ge=10,
         le=600,
-        description="Seconds to avoid a rate-limited provider before trying it again.",
+        description="Seconds to avoid a rate-limited or unhealthy provider before trying it again.",
     )
 
 
@@ -121,6 +140,40 @@ class EnsembleConfig(BaseModel):
     bindings: list[AgentModelBinding] = Field(default_factory=list)
 
 
+class MCPServerConfig(BaseModel):
+    """Configuration for an external Model Context Protocol (MCP) server."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transport: Literal["stdio", "http"] = "stdio"
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    timeout_seconds: float = 15.0
+    enabled: bool = True
+
+
+class MCPConfig(BaseModel):
+    """MCP client configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
+
+
+class MemoryConfig(BaseModel):
+    """Episodic repository memory (.forgex/memory.md + AGENTS.md)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    auto_learn: bool = True
+    max_entries: int = Field(default=50, ge=5, le=500)
+
+
 def _default_providers() -> dict[str, ProviderConfig]:
     return {
         "groq": ProviderConfig(
@@ -152,6 +205,8 @@ class ForgexConfig(BaseModel):
     research: ResearchConfig = Field(default_factory=ResearchConfig)
     ensemble: EnsembleConfig = Field(default_factory=EnsembleConfig)
     fallback: FallbackConfig = Field(default_factory=FallbackConfig)
+    mcp: MCPConfig = Field(default_factory=MCPConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     providers: dict[str, ProviderConfig] = Field(default_factory=_default_providers)
 

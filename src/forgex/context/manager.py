@@ -93,6 +93,34 @@ class ContextManager:
                 lines.append(f"{path}: {', '.join(names)}")
         return "\n".join(lines)
 
+    def repo_map(self, *, budget: int = 6_000, max_files: int = 40) -> str:
+        """Render a PageRank-ordered architectural map of the most central files and symbols."""
+        index = self.ensure_index()
+        ranks = self.graph.pagerank()
+        ordered = sorted(
+            index.files.items(),
+            key=lambda kv: (-ranks.get(kv[0], 0.0), -len(kv[1].symbols), kv[0]),
+        )
+
+        lines: list[str] = []
+        used = 0
+        for path, entry in ordered:
+            if len(lines) >= max_files:
+                break
+            if not entry.symbols:
+                continue
+            rank_val = ranks.get(path, 0.0)
+            sig_parts = [
+                f"{s.kind} {s.name} (L{s.line})" if s.line > 0 else f"{s.kind} {s.name}"
+                for s in entry.symbols[:12]
+            ]
+            line = f"{path} [rank={rank_val:.3f}]: {', '.join(sig_parts)}"
+            if used + len(line) + 1 > budget:
+                break
+            lines.append(line)
+            used += len(line) + 1
+        return "\n".join(lines)
+
     def relevant_files(
         self,
         query: str,

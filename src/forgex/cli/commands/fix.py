@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+from typing import Annotated
+
 import typer
 
 from forgex.cli.build_views import _render_failure, _render_success, format_progress
@@ -17,6 +19,14 @@ from forgex.utils.paths import find_project_root
 
 def fix_command(
     ctx: typer.Context,
+    arena: Annotated[
+        bool,
+        typer.Option("--arena", help="Tournament Mode: race N models in isolated worktrees against tests."),
+    ] = False,
+    candidates: Annotated[
+        int,
+        typer.Option("--candidates", min=1, max=4, help="Number of model candidates in Arena mode."),
+    ] = 2,
     json_out: JsonFlag = False,
     plain: PlainFlag = False,
 ) -> None:
@@ -34,7 +44,7 @@ def fix_command(
             approval=make_approval(ui),
             progress=lambda line: ui.text(format_progress(line, rich_mode=(ui.mode is Output.RICH))),
         )
-        result = asyncio.run(engine.fix())
+        result = asyncio.run(engine.fix(arena=arena or config.workflow.arena_repair, candidates=candidates))
 
     ui.data(result.model_dump(mode="json"))
     if ui.mode in (Output.RICH, Output.PLAIN):

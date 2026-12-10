@@ -24,7 +24,11 @@ from forgex.models.base import Message
 from forgex.orchestration.events import EventRecorder
 from forgex.prompts import load_prompt
 from forgex.schemas.agent import AgentRole
-from forgex.schemas.error import AgentOutputError, PermissionDeniedError
+from forgex.schemas.error import (
+    AgentOutputError,
+    ContextLengthExceededError,
+    PermissionDeniedError,
+)
 from forgex.schemas.event import EventType
 from forgex.tools import ToolExecutor, ToolResult
 from forgex.tools.base import ToolCall as SystemToolCall
@@ -44,6 +48,7 @@ _FENCE_RE = re.compile(r"```(?:json)?\s*(.+?)\s*```", re.DOTALL)
 MAX_TOOL_RESULT_CHARS = 8_000
 MAX_PROTOCOL_ERRORS = 5
 MAX_TRANSCRIPT_CHARS = 150_000
+_COMPACT_BUDGET_RATIO = 0.65
 _SOFT_BUDGET_RATIO = 0.75
 
 PROTOCOL_MODE_DOC = """
@@ -227,6 +232,56 @@ def _transcript_chars(messages: list[Message]) -> int:
     return total
 
 
+def compact_transcript(
+    messages: list[Message],
+    *,
+    keep_recent: int = 6,
+    max_old_chars: int = 360,
+) -> tuple[list[Message], int]:
+    """Compress earlier tool outputs in a long-running transcript while preserving
+    the initial instruction and the most recent turns verbatim.
+
+    Returns (compacted_messages, chars_saved).
+    """
+    if len(messages) <= keep_recent + 1:
+        return messages, 0
+
+    cutoff = len(messages) - keep_recent
+    # Never split an assistant tool_calls turn from its trailing tool messages
+    while cutoff > 1 and messages[cutoff].role == "tool":
+        cutoff -= 1
+
+    saved = 0
+    compacted: list[Message] = [messages[0]]
+    for msg in messages[1:cutoff]:
+        text = msg.content or ""
+        is_protocol_tool = (
+            msg.role == "user" and text.lstrip().startswith('{"tool_result":')
+        )
+        if (msg.role == "tool" or is_protocol_tool) and len(text) > max_old_chars:
+            head = text[:220].rstrip()
+            tail = text[-120:].lstrip()
+            digest = (
+                f"[Compacted earlier tool output ({len(text)} chars)]\n"
+                f"{head}\n... [compacted] ...\n{tail}"
+            )
+            saved += max(0, len(text) - len(digest))
+            compacted.append(
+                Message(
+                    role=msg.role,
+                    content=digest,
+                    tool_call_id=msg.tool_call_id,
+                    name=msg.name,
+                    tool_calls=msg.tool_calls,
+                )
+            )
+        else:
+            compacted.append(msg)
+
+    compacted.extend(messages[cutoff:])
+    return compacted, saved
+
+
 @dataclass
 class ToolLoopResult:
     report: Any
@@ -341,6 +396,16 @@ class BaseAgent(ABC):
             while rounds < max_rounds:
                 rounds += 1
                 size = _transcript_chars(messages)
+                if size > MAX_TRANSCRIPT_CHARS * _COMPACT_BUDGET_RATIO:
+                    messages, saved = compact_transcript(messages)
+                    if saved > 0:
+                        logger.info(
+                            "%s compacted transcript by %d chars (round %d)",
+                            self.role.value,
+                            saved,
+                            rounds,
+                        )
+                        size = _transcript_chars(messages)
                 if size > MAX_TRANSCRIPT_CHARS:
                     raise AgentOutputError(f"{self.role.value} exceeded context budget ({MAX_TRANSCRIPT_CHARS} chars)")
                 if not warned and size > MAX_TRANSCRIPT_CHARS * _SOFT_BUDGET_RATIO:
@@ -356,14 +421,28 @@ class BaseAgent(ABC):
                         run_id=self._run_id,
                     )
 
-                resp = await self._router.generate(
-                    role_key,
-                    messages=messages,
-                    system=system,
-                    tools=available_schemas,
-                    temperature=self.temperature,
-                    run_id=self._run_id,
-                )
+                try:
+                    resp = await self._router.generate(
+                        role_key,
+                        messages=messages,
+                        system=system,
+                        tools=available_schemas,
+                        temperature=self.temperature,
+                        run_id=self._run_id,
+                    )
+                except ContextLengthExceededError:
+                    messages, saved = compact_transcript(messages, keep_recent=4, max_old_chars=180)
+                    if saved == 0:
+                        raise
+                    logger.warning("%s hit context limit; retrying after emergency compaction (-%d chars)", self.role.value, saved)
+                    resp = await self._router.generate(
+                        role_key,
+                        messages=messages,
+                        system=system,
+                        tools=available_schemas,
+                        temperature=self.temperature,
+                        run_id=self._run_id,
+                    )
 
                 if resp.tool_calls:
                     # Convert to wire format for message history
@@ -441,6 +520,16 @@ class BaseAgent(ABC):
             while rounds < max_rounds:
                 rounds += 1
                 size = _transcript_chars(messages)
+                if size > MAX_TRANSCRIPT_CHARS * _COMPACT_BUDGET_RATIO:
+                    messages, saved = compact_transcript(messages)
+                    if saved > 0:
+                        logger.info(
+                            "%s compacted protocol transcript by %d chars (round %d)",
+                            self.role.value,
+                            saved,
+                            rounds,
+                        )
+                        size = _transcript_chars(messages)
                 if size > MAX_TRANSCRIPT_CHARS:
                     raise AgentOutputError(f"{self.role.value} exceeded context budget")
                 if not warned and size > MAX_TRANSCRIPT_CHARS * _SOFT_BUDGET_RATIO:
@@ -449,13 +538,26 @@ class BaseAgent(ABC):
                         Message(role="user", content="CONTEXT LIMIT APPROACHING: finish current step and produce your final JSON report now.")
                     )
 
-                resp = await self._router.generate(
-                    role_key,
-                    messages=messages,
-                    system=protocol_system,
-                    temperature=self.temperature,
-                    run_id=self._run_id,
-                )
+                try:
+                    resp = await self._router.generate(
+                        role_key,
+                        messages=messages,
+                        system=protocol_system,
+                        temperature=self.temperature,
+                        run_id=self._run_id,
+                    )
+                except ContextLengthExceededError:
+                    messages, saved = compact_transcript(messages, keep_recent=4, max_old_chars=180)
+                    if saved == 0:
+                        raise
+                    logger.warning("%s protocol mode hit context limit; retrying after compaction (-%d chars)", self.role.value, saved)
+                    resp = await self._router.generate(
+                        role_key,
+                        messages=messages,
+                        system=protocol_system,
+                        temperature=self.temperature,
+                        run_id=self._run_id,
+                    )
                 raw = resp.content or ""
 
                 try:

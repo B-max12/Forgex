@@ -22,6 +22,7 @@ from forgex.cli.build_views import format_progress
 from forgex.cli.session import Session
 from forgex.cli.ui import UI, Output, make_approval
 from forgex.config import load_config
+from forgex.orchestration.branches import BranchIsolationManager, detect_workspace_mismatch
 from forgex.orchestration.checkpoints import latest_checkpoint
 from forgex.orchestration.engine import BuildEngine, DryRunReport
 from forgex.orchestration.stores import open_stores
@@ -138,6 +139,20 @@ class AutonomousRuntime:
             phases.append("init")
 
         config = load_config(root)
+
+        # Workspace mismatch guard & optional branch isolation
+        mismatch_warning = detect_workspace_mismatch(root, request)
+        if mismatch_warning:
+            self._notify_progress(f"Warning: {mismatch_warning}")
+
+        if config.workflow.branch_isolation and not dry_run:
+            try:
+                bm = BranchIsolationManager(root)
+                if bm.is_git_repo() and bm.has_commits():
+                    bs = bm.start(request)
+                    self._notify_progress(f"Isolated branch active: {bs.branch} (base: {bs.base_branch})")
+            except Exception as exc:
+                logger.warning("Branch isolation skipped: %s", exc)
 
         with open_stores(root) as stores:
             engine = BuildEngine(

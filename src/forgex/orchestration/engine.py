@@ -16,20 +16,33 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from forgex.agents.architect import build_planner, plan_project
-from forgex.agents.builder import build_builder, execute_task
+from forgex.agents.builder import BuilderAgent, build_builder, execute_task
+from forgex.agents.ensemble import BindingRouter
 from forgex.agents.expert_coder import build_coder, review_work
 from forgex.agents.supervisor import build_supervisor, supervise
+from forgex.context.repo_memory import RepoMemory
 from forgex.models.router import ModelRouter
+from forgex.orchestration.arena import run_repair_arena
 from forgex.orchestration.checkpoints import create_checkpoint
 from forgex.orchestration.lockfile import RunLock
 from forgex.orchestration.stores import ProjectStores
 from forgex.orchestration.workflow import transition
-from forgex.schemas.agent import SupervisorReport
+from forgex.orchestration.worktree import (
+    WorktreeHandle,
+    apply_worktree_changes,
+    capture_worktree_changes,
+    create_isolated_worktree,
+    remove_worktree,
+    select_parallel_wave,
+)
+from forgex.sandbox.permissions import permission_set_for
+from forgex.schemas.agent import AgentRole, BuilderResult, SupervisorReport
 from forgex.schemas.error import ErrorRecord, ProjectError
 from forgex.schemas.event import EventType
 from forgex.schemas.project import ProjectState, RunState, RunStatus, WorkflowStatus
 from forgex.schemas.result import TestResults
 from forgex.schemas.task import Task, TaskPriority, TaskStatus, ready_tasks
+from forgex.tools import ToolExecutor, build_tool_registry, create_context
 from forgex.tools.git import git_changed_files, git_diff
 from forgex.tools.testing import detect_test_command
 from forgex.tools.verification import detect_build_command
@@ -91,6 +104,13 @@ class BuildEngine:
         self._router: ModelRouter | None = None
         self._run: RunState | None = None
         self._resuming: bool = False
+        self._last_repair_notes: tuple[list[str], list[str]] | None = None
+        self._arena_enabled: bool = bool(
+            getattr(getattr(config, "workflow", None), "arena_repair", False)
+        )
+        self._arena_candidates: int = int(
+            getattr(getattr(config, "workflow", None), "arena_candidates", 2)
+        )
 
     def _progress(self, msg: str) -> None:
         if self._progress_cb:
@@ -122,7 +142,7 @@ class BuildEngine:
 
     async def _ensure_plan(self, request: str | None) -> None:
         state = self._state()
-        if state.architecture_plan is not None and not request:
+        if state.architecture_plan is not None and (not request or self._resuming):
             return
 
         effective_request = request or state.user_request
@@ -150,6 +170,163 @@ class BuildEngine:
         )
         self._progress(f"Plan created: {len(res.plan.tasks)} tasks.")
 
+    async def _execute_parallel_wave(
+        self,
+        wave: list[Task],
+        *,
+        coder: Any,
+    ) -> None:
+        """Execute a wave of disjoint ready tasks concurrently across isolated git worktrees,
+        distributing load across distinct configured providers when available."""
+        state = self._state()
+        if state.status != WorkflowStatus.BUILDING:
+            state.status = transition(state.status, WorkflowStatus.BUILDING)
+            self._stores.save_state(state)
+
+        pool = (
+            self._router.candidate_pool("builder", max_count=len(wave))
+            if self._router is not None
+            else []
+        )
+        wave_ids = ", ".join(t.id for t in wave)
+        self._progress(f"Parallel DAG wave ({len(wave)} tasks in isolated worktrees): {wave_ids}")
+
+        # Mark all wave tasks IN_PROGRESS up front
+        all_tasks = self._stores.tasks.load()
+        wave_id_set = {t.id for t in wave}
+        for t in all_tasks:
+            if t.id in wave_id_set:
+                t.status = TaskStatus.IN_PROGRESS
+                t.attempts += 1
+                t.updated_at = datetime.now(UTC)
+        self._stores.save_tasks(all_tasks, project_id=state.project_id)
+
+        async def _run_worker(idx: int, task: Task) -> tuple[Task, BuilderResult | None, Any, Exception | None]:
+            handle: WorktreeHandle | None = None
+            try:
+                handle = create_isolated_worktree(self._stores.root, label=f"task-{task.id}")
+                if self._fakes.get("builder") is not None:
+                    worker_builder = self._fakes["builder"]
+                else:
+                    if pool and self._router is not None:
+                        prov, model = pool[idx % len(pool)]
+                        worker_router: Any = BindingRouter(self._router, prov, model)
+                    else:
+                        worker_router = self._router
+                    t_ctx = create_context(
+                        workspace=handle.path,
+                        config=self._config,
+                        events=self._stores.recorder,
+                        approval=self._approval,
+                        run_id=self._run.run_id if self._run else None,
+                        agent=AgentRole.BUILDER,
+                    )
+                    t_exec = ToolExecutor(
+                        registry=build_tool_registry(),
+                        permissions=permission_set_for(AgentRole.BUILDER),
+                        context=t_ctx,
+                    )
+                    worker_builder = BuilderAgent(
+                        router=worker_router,
+                        tools=t_exec,
+                        events=self._stores.recorder,
+                        run_id=self._run.run_id if self._run else None,
+                    )
+
+                res = await worker_builder.execute(
+                    task,
+                    plan=state.architecture_plan,
+                    research=state.research,
+                )
+                patch = capture_worktree_changes(handle)
+                return task, res, patch, None
+            except Exception as exc:  # noqa: BLE001
+                return task, None, None, exc
+            finally:
+                if handle is not None:
+                    remove_worktree(self._stores.root, handle)
+
+        outcomes = await asyncio.gather(
+            *(_run_worker(i, t) for i, t in enumerate(wave))
+        )
+
+        # Apply patches and update stores sequentially to keep state/git atomic
+        for task, b_res, patch, exc in outcomes:
+            label = f"Task {task.id}"
+            all_tasks = self._stores.tasks.load()
+            target_task = next((t for t in all_tasks if t.id == task.id), task)
+            state = self._state()
+
+            if exc is not None or b_res is None:
+                err_msg = str(exc) if exc else "builder returned no result"
+                logger.error("Parallel task %s crashed: %s", task.id, err_msg)
+                self._progress(f"{label} FAILED — {err_msg}")
+                target_task.status = TaskStatus.FAILED
+                target_task.result = f"builder error: {err_msg}"
+                target_task.updated_at = datetime.now(UTC)
+                if task.id not in state.failed_tasks:
+                    state.failed_tasks.append(task.id)
+                state.errors.append(
+                    ErrorRecord(
+                        source="builder",
+                        kind=type(exc).__name__ if exc else "BuilderError",
+                        message=err_msg,
+                        run_id=self._run.run_id if self._run else None,
+                    )
+                )
+                self._stores.save_tasks(all_tasks, project_id=state.project_id)
+                self._stores.save_state(state)
+                continue
+
+            applied_files = apply_worktree_changes(self._stores.root, patch) if patch else []
+            changed = sorted(set(applied_files) | set(b_res.changed_files))
+            for f in changed:
+                if f not in state.changed_files:
+                    state.changed_files.append(f)
+
+            if b_res.status == "completed":
+                target_task.status = TaskStatus.COMPLETED
+                if task.id not in state.completed_tasks:
+                    state.completed_tasks.append(task.id)
+                if task.id in state.failed_tasks:
+                    state.failed_tasks.remove(task.id)
+            else:
+                target_task.status = TaskStatus.FAILED
+                if task.id not in state.failed_tasks:
+                    state.failed_tasks.append(task.id)
+
+            target_task.result = b_res.summary
+            target_task.updated_at = datetime.now(UTC)
+            self._stores.save_tasks(all_tasks, project_id=state.project_id)
+            self._stores.save_state(state)
+
+            create_checkpoint(
+                f"parallel-{task.id}",
+                stores=self._stores,
+                description=f"Parallel task {task.id} merged",
+                run_id=self._run.run_id if self._run else None,
+            )
+
+            # Review pass
+            state = self._state()
+            if state.status != WorkflowStatus.REVIEWING:
+                state.status = transition(state.status, WorkflowStatus.REVIEWING)
+                self._stores.save_state(state)
+            self._progress(f"{label}: reviewing changes...")
+            try:
+                await review_work(
+                    stores=self._stores,
+                    config=self._config,
+                    task_id=task.id,
+                    coder=coder,
+                    approval=self._approval,
+                )
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                raise
+            except Exception as rev_exc:  # noqa: BLE001
+                logger.error("Review of parallel task %s crashed: %s", task.id, rev_exc, exc_info=True)
+                self._progress(f"{label} review failed — continuing: {rev_exc}")
+
     async def _task_loop(self) -> None:
         builder = self._fakes.get("builder") or build_builder(
             config=self._config,
@@ -168,6 +345,9 @@ class BuildEngine:
             run_id=self._run.run_id if self._run else None,
         )
 
+        parallel_on = bool(getattr(getattr(self._config, "workflow", None), "parallel_tasks", True))
+        max_parallel = int(getattr(getattr(self._config, "workflow", None), "max_parallel_tasks", 3))
+
         while True:
             tasks = self._stores.tasks.load()
             ready = ready_tasks(tasks)
@@ -175,6 +355,12 @@ class BuildEngine:
             ready = [t for t in ready if not t.id.startswith("REPAIR-")]
             if not ready:
                 break
+
+            if parallel_on and max_parallel > 1 and len(ready) > 1:
+                wave = select_parallel_wave(ready, max_parallel=max_parallel)
+                if len(wave) > 1:
+                    await self._execute_parallel_wave(wave, coder=coder)
+                    continue
 
             task = ready[0]
             label = f"Task {task.id}"
@@ -295,6 +481,33 @@ class BuildEngine:
             status=TaskStatus.PENDING,
         )
 
+        extra_ctx = (
+            f"<supervisor_report>\nStatus: {report.status}\nSummary: {report.summary}\n"
+            f"Required changes:\n" + "\n".join(f"- {c}" for c in criteria) + "\n</supervisor_report>"
+        )
+
+        # Arena Tournament Mode: run N distinct model bindings in parallel isolated worktrees
+        if self._arena_enabled and self._fakes.get("coder") is None and self._router is not None:
+            pool = self._router.candidate_pool("expert_coder", max_count=self._arena_candidates)
+            if len(pool) >= 2:
+                outcome = await run_repair_arena(
+                    stores=self._stores,
+                    config=self._config,
+                    router=self._router,
+                    task=repair_task,
+                    plan=state.architecture_plan,
+                    research=state.research,
+                    errors=state.errors[-5:],
+                    extra_context=extra_ctx,
+                    approval=self._approval,
+                    run_id=self._run.run_id if self._run else None,
+                    max_candidates=self._arena_candidates,
+                    progress=self._progress,
+                )
+                if outcome.winner is not None:
+                    self._last_repair_notes = (criteria, outcome.winner.improvements)
+                    return
+
         self._progress(f"Self-healing repair iteration {state.iteration}...")
         coder = self._fakes.get("coder") or build_coder(
             config=self._config,
@@ -305,12 +518,7 @@ class BuildEngine:
             run_id=self._run.run_id if self._run else None,
         )
 
-        extra_ctx = (
-            f"<supervisor_report>\nStatus: {report.status}\nSummary: {report.summary}\n"
-            f"Required changes:\n" + "\n".join(f"- {c}" for c in criteria) + "\n</supervisor_report>"
-        )
-
-        await coder.review(
+        rev_res = await coder.review(
             task=repair_task,
             plan=state.architecture_plan,
             research=state.research,
@@ -319,6 +527,8 @@ class BuildEngine:
             errors=state.errors[-5:],
             extra_context=extra_ctx,
         )
+        improvements = list(getattr(rev_res, "improvements", []) or [])
+        self._last_repair_notes = (criteria, improvements)
 
     def _finish_success(self, report: SupervisorReport) -> BuildRunResult:
         state = self._state()
@@ -345,6 +555,24 @@ class BuildEngine:
             {"status": "completed", "verdict": report.status},
             run_id=self._run.run_id if self._run else None,
         )
+
+        # Auto-learn repository memory lesson if a self-healing repair succeeded
+        mem_cfg = getattr(self._config, "memory", None)
+        if (
+            self._last_repair_notes is not None
+            and mem_cfg is not None
+            and mem_cfg.enabled
+            and mem_cfg.auto_learn
+        ):
+            try:
+                req_changes, improvements = self._last_repair_notes
+                RepoMemory(self._stores.root, max_entries=mem_cfg.max_entries).record_repair_lesson(
+                    req_changes, improvements
+                )
+            except Exception:
+                logger.debug("Failed to record auto-learned repair lesson", exc_info=True)
+            finally:
+                self._last_repair_notes = None
 
         tasks = [t for t in self._stores.tasks.load() if not t.id.startswith("REPAIR-")]
         completed = [t for t in tasks if t.status == TaskStatus.COMPLETED]
@@ -474,10 +702,18 @@ class BuildEngine:
             self._resuming = True
             tasks = self._stores.tasks.load()
             for t in tasks:
-                if t.status == TaskStatus.IN_PROGRESS:
+                if t.status in (TaskStatus.IN_PROGRESS, TaskStatus.FAILED):
                     t.status = TaskStatus.PENDING
             self._stores.save_tasks(tasks, project_id=state.project_id)
-            if state.status in (WorkflowStatus.COMPLETED, WorkflowStatus.FAILED, WorkflowStatus.CANCELLED):
+            if state.status in (
+                WorkflowStatus.COMPLETED,
+                WorkflowStatus.FAILED,
+                WorkflowStatus.CANCELLED,
+                WorkflowStatus.SUPERVISING,
+                WorkflowStatus.TESTING,
+                WorkflowStatus.REPAIRING,
+                WorkflowStatus.REVIEWING,
+            ):
                 state.status = WorkflowStatus.BUILDING
             self._stores.save_state(state)
 
@@ -545,8 +781,17 @@ class BuildEngine:
             await self._cleanup()
             lock.release()
 
-    async def fix(self) -> BuildRunResult:
-        """§12/§22 `forgex fix`: on-demand repair loop without replanning."""
+    async def fix(
+        self,
+        *,
+        arena: bool | None = None,
+        candidates: int | None = None,
+    ) -> BuildRunResult:
+        """§12/§22 `forgex fix`: on-demand repair loop without replanning (optional Arena mode)."""
+        if arena is not None:
+            self._arena_enabled = arena
+        if candidates is not None:
+            self._arena_candidates = max(1, min(4, candidates))
         state = self._state()
         await self._ensure_agents()
         self._resuming = True

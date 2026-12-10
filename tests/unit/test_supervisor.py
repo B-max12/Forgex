@@ -32,3 +32,10 @@ def test_gates_denied_test_command_is_soft():
     assert report.status == "needs_review"
 
     assert any("tests failed" in e for e in report.errors)
+
+
+def test_gates_hard_fail_not_overridden_by_needs_review():
+    outcome = VerificationOutcome(tests=_tests(exit_code=1, passed=25, failed=1))
+    report = apply_quality_gates(_judgment("needs_review"), outcome)
+    assert report.status == "fail"
+    assert any("tests failed" in e for e in report.errors)

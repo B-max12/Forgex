@@ -16,10 +16,14 @@ request → Architect → research → plan → [ Builder → Expert Coder →
 tests → Supervisor → PASS? done : repair ↺ ] (bounded by max_iterations)
 ```
 
-**Status: v0.1.0 alpha** — the full pipeline works end-to-end with any
-OpenAI-compatible provider (Groq, OpenAI, local servers). Multi-model
-ensemble review, Docker sandboxing, and a context-intelligence layer are
-built in.
+**Status: v0.3.0** — autonomous multi-agent software engineering CLI with any
+OpenAI-compatible provider (Groq, NVIDIA, OpenRouter, OpenAI, local servers).
+Features surgical `edit_file` patching with pre-commit syntax validation,
+parallel DAG execution in isolated Git worktrees, Best-of-N **Arena** repair
+tournaments (`forgex fix --arena`), managed live `preview_server` auditing,
+adaptive multi-provider failover, rolling context compaction, polyglot
+PageRank repo maps, native MCP client bridging, smart branch isolation, and
+episodic self-learning repository memory.
 
 ## Installation
 
@@ -33,7 +37,7 @@ curl -sSL https://raw.githubusercontent.com/B-max12/Forgex/main/install.sh | bas
 ### Via `pipx` or `uv tool`
 
 ```bash
-pipx install forgex-cli          # once published to PyPI
+pipx install forgex-cli
 # or directly from GitHub:
 pipx install "git+https://github.com/B-max12/Forgex.git"
 ```
@@ -106,18 +110,21 @@ forgex rollback                      # undo to previous checkpoint
 | `forgex init [DIR]` | initialize a project (state, events, SQLite index) |
 | `forgex plan [REQUEST] [--dry-run]` | Architect: analysis → registry research → implementation plan |
 | `forgex build [REQUEST] [--file F] [--resume] [--dry-run]` | full pipeline with the repair loop |
-| `forgex fix` | verify + supervise + repair until green — no rebuild |
+| `forgex fix [--arena] [--candidates N]` | verify + supervise + repair (or Best-of-N Arena tournament) until green |
 | `forgex run [-- CMD]` | run the project's start command (policy-gated) |
 | `forgex task list / run ID` | inspect / execute single tasks (Builder + review) |
 | `forgex review [TASK] [--base C]` | Expert Coder review — single model or ensemble |
 | `forgex verify` | deterministic tests/build/lint — no LLM |
 | `forgex supervise` | verification + LLM audit + quality gates → verdict |
+| `forgex branch [start\|status]` | smart branch isolation for safe feature work |
+| `forgex accept / discard` | squash-merge or cleanly discard active FORGEX branch |
+| `forgex memory [show\|add\|clear]` | inspect or manage episodic repository memory |
 | `forgex status / logs / diff` | project state, event stream, git diff |
 | `forgex checkpoint / rollback` | Git checkpoints; reversible rollback |
 | `forgex models [catalog\|health]` | bindings, capability catalog, live provider ping |
-| `forgex context stats\|search` | context index and relevance retrieval |
-| `forgex tools list\|run` | inspect / manually run agent tools |
-| `forgex config show\|get\|set\|setup` | layered configuration |
+| `forgex context stats\|search` | polyglot PageRank context index and relevance retrieval |
+| `forgex tools list\|run` | inspect / manually run agent & MCP tools |
+| `forgex config show\|get\|set\|setup` | layered configuration & multi-provider setup wizard |
 | `forgex doctor [--ping]` | environment and provider health |
 
 Every command supports `--json` and `--plain` (CI/SSH friendly).

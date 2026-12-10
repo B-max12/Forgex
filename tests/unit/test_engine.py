@@ -215,3 +215,21 @@ async def test_engine_supervisor_crash_handled(tmp_path: Path, monkeypatch):
     res = await run_engine(tmp_path, supervisor=CrashingSupervisor(), max_iterations=1)
     assert res.status == "failed"
     assert "Supervisor error" in res.reason
+
+
+async def test_engine_resume_from_supervising_and_failed_task(tmp_path: Path, monkeypatch):
+    from forgex.schemas.project import WorkflowStatus
+    from forgex.schemas.task import TaskStatus
+
+    seed(tmp_path, monkeypatch)
+    with open_stores(tmp_path) as stores:
+        state = stores.state.load()
+        state.status = WorkflowStatus.SUPERVISING
+        stores.save_state(state)
+        tasks = stores.tasks.load()
+        tasks[0].status = TaskStatus.COMPLETED
+        tasks[1].status = TaskStatus.FAILED
+        stores.save_tasks(tasks, project_id=state.project_id)
+
+    res = await run_engine(tmp_path, resume=True)
+    assert res.status == "completed"

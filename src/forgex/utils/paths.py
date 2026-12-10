@@ -40,9 +40,23 @@ def resolve_in_workspace(workspace: str | Path, target: str | Path) -> Path:
 
 
 def find_project_root(start: str | Path | None = None) -> Path | None:
-    """Walk upward from *start* (default: cwd) looking for a .forgex directory."""
+    """Walk upward from *start* (default: cwd) looking for an initialized .forgex project.
+
+    The global configuration directory ``~/.forgex/`` is never mistaken for a project
+    root unless it explicitly contains project state (``state.json`` or ``state.db``).
+    """
     current = (Path(start) if start else Path.cwd()).resolve()
+    try:
+        home_dir = Path.home().resolve()
+    except RuntimeError:
+        home_dir = None
+
     for candidate in (current, *current.parents):
-        if (candidate / FORGEX_DIR_NAME).is_dir():
-            return candidate
+        fdir = candidate / FORGEX_DIR_NAME
+        if not fdir.is_dir():
+            continue
+        if home_dir is not None and candidate == home_dir:
+            if not ((fdir / "state.json").is_file() or (fdir / "state.db").is_file()):
+                continue
+        return candidate
     return None

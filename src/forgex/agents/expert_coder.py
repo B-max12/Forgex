@@ -95,6 +95,15 @@ class ExpertCoderAgent(BaseAgent):
             )
         if plan:
             parts.append(f"<plan>\nGoal: {plan.goal}\nArchitecture: {plan.architecture}\n</plan>")
+        try:
+            from forgex.context.repo_memory import RepoMemory
+
+            if self._tools.context.config.memory.enabled:
+                mem_text = RepoMemory(self._tools.context.workspace).load_context(budget=2_500)
+                if mem_text:
+                    parts.append(f"<project_memory>\n{mem_text}\n</project_memory>")
+        except Exception:
+            logger.debug("project memory unavailable", exc_info=True)
         if research:
             parts.append(f"<research>\n{format_notes(research)}\n</research>")
         if errors:

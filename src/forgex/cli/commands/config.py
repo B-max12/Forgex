@@ -136,26 +136,39 @@ def apply_setup(answers: SetupAnswers, *, global_dir: Path) -> None:
             )
         )
 
+    role_bindings = dict(answers.role_bindings)
+    if answers.models:
+        for r, m in answers.models.items():
+            role_bindings[r] = (answers.provider or "groq", str(m))
+
+    # Infer a sensible default_model per configured provider from role bindings
+    provider_default_models: dict[str, str] = {}
+    for _, (prov, model) in role_bindings.items():
+        if prov and model and prov not in provider_default_models:
+            provider_default_models[prov] = str(model)
+
     for p in providers:
         set_config_value(path, f"providers.{p.name}.type", p.type)
         if p.base_url:
             set_config_value(path, f"providers.{p.name}.base_url", p.base_url)
         if p.api_key_env:
             set_config_value(path, f"providers.{p.name}.api_key_env", p.api_key_env)
+        if p.name in provider_default_models:
+            set_config_value(path, f"providers.{p.name}.default_model", provider_default_models[p.name])
         set_config_value(path, f"providers.{p.name}.timeout_seconds", p.timeout_seconds)
 
         if p.api_key and p.api_key_env:
             store_secret(p.api_key_env, p.api_key, global_dir=global_dir)
             os.environ[p.api_key_env] = p.api_key
 
-    role_bindings = dict(answers.role_bindings)
-    if answers.models:
-        for r, m in answers.models.items():
-            role_bindings[r] = (answers.provider or "groq", str(m))
-
     for role, (prov, model) in role_bindings.items():
         set_config_value(path, f"models.{role}.provider", prov)
         set_config_value(path, f"models.{role}.model", str(model))
+
+    if len(providers) > 1:
+        fb_names = [p.name for p in providers]
+        set_config_value(path, "fallback.enabled", "true")
+        set_config_value(path, "fallback.providers", json.dumps(fb_names))
 
     set_config_value(path, "sandbox.enabled", "true" if answers.sandbox_enabled else "false")
     set_config_value(path, "permissions.mode", answers.approval_mode)
@@ -257,25 +270,25 @@ def setup_command(
             name = "groq" if not any(p.name == "groq" for p in configured_providers) else f"groq_{idx}"
             ptype = "groq"
             base_url = "https://api.groq.com/openai/v1"
-            api_key_env = "FORGEX_GROQ_API_KEY"
+            api_key_env = "FORGEX_GROQ_API_KEY" if name == "groq" else f"FORGEX_{name.upper()}_API_KEY"
             api_key = _strip_quotes(Prompt.ask(f"Enter Groq API key for {name} (gsk_...)", password=True, default=""))
         elif prov == "nvidia":
             name = "nvidia" if not any(p.name == "nvidia" for p in configured_providers) else f"nvidia_{idx}"
             ptype = "openai_compatible"
             base_url = "https://integrate.api.nvidia.com/v1"
-            api_key_env = "FORGEX_NVIDIA_API_KEY"
+            api_key_env = "FORGEX_NVIDIA_API_KEY" if name == "nvidia" else f"FORGEX_{name.upper()}_API_KEY"
             api_key = _strip_quotes(Prompt.ask(f"Enter NVIDIA API key for {name} (nvapi-...)", password=True, default=""))
         elif prov == "openai":
             name = "openai_compatible" if not any(p.name == "openai_compatible" for p in configured_providers) else f"openai_{idx}"
             ptype = "openai_compatible"
             base_url = "https://api.openai.com/v1"
-            api_key_env = "FORGEX_OPENAI_API_KEY"
+            api_key_env = "FORGEX_OPENAI_API_KEY" if name == "openai_compatible" else f"FORGEX_{name.upper()}_API_KEY"
             api_key = _strip_quotes(Prompt.ask(f"Enter OpenAI API key for {name} (sk-...)", password=True, default=""))
         elif prov == "openrouter":
             name = "openrouter" if not any(p.name == "openrouter" for p in configured_providers) else f"openrouter_{idx}"
             ptype = "openai_compatible"
             base_url = "https://openrouter.ai/api/v1"
-            api_key_env = "FORGEX_OPENROUTER_API_KEY"
+            api_key_env = "FORGEX_OPENROUTER_API_KEY" if name == "openrouter" else f"FORGEX_{name.upper()}_API_KEY"
             api_key = _strip_quotes(Prompt.ask(f"Enter OpenRouter API key for {name} (sk-or-...)", password=True, default=""))
         elif prov == "local":
             name = "local" if not any(p.name == "local" for p in configured_providers) else f"local_{idx}"

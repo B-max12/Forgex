@@ -44,3 +44,16 @@ def test_symlink_escape_rejected(tmp_path: Path):
     link.symlink_to(outside, target_is_directory=True)
     with pytest.raises(PathViolationError):
         resolve_in_workspace(tmp_path, "link/secret.txt")
+
+
+def test_find_project_root_ignores_global_home_config_dir(tmp_path: Path, monkeypatch):
+    from forgex.utils.paths import find_project_root
+
+    fake_home = tmp_path / "home"
+    (fake_home / ".forgex").mkdir(parents=True)
+    (fake_home / ".forgex" / "config.toml").write_text("", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    sub = fake_home / "projects" / "fresh_app"
+    sub.mkdir(parents=True)
+    assert find_project_root(sub) is None
